@@ -16,17 +16,16 @@
 5. [The gateway](#the-gateway)
 6. [Red-team agent](#red-team-agent)
 7. [Tech stack](#tech-stack)
-8. [Repository structure](#repository-structure)
-9. [Data model](#data-model)
-10. [Evals and results](#evals-and-results)
-11. [Guardrails and safety](#guardrails-and-safety)
-12. [Observability and cost control](#observability-and-cost-control)
-13. [Getting started](#getting-started)
-14. [Deployment](#deployment)
-15. [Key decisions and trade-offs](#key-decisions-and-trade-offs)
-16. [Known limitations](#known-limitations)
-17. [How I used AI tools](#how-i-used-ai-tools)
-18. [Roadmap](#roadmap)
+8. [Data model](#data-model)
+9. [Evals and results](#evals-and-results)
+10. [Guardrails and safety](#guardrails-and-safety)
+11. [Observability and cost control](#observability-and-cost-control)
+12. [Getting started](#getting-started)
+13. [Deployment](#deployment)
+14. [Key decisions and trade-offs](#key-decisions-and-trade-offs)
+15. [Known limitations](#known-limitations)
+16. [How I used AI tools](#how-i-used-ai-tools)
+17. [Roadmap](#roadmap)
 
 ---
 
@@ -115,66 +114,9 @@ The system is split into two planes:
 - **Control plane:** the red-team agent (planner, attacker, judge) and the eval runner. All model outputs are validated with Zod and every loop is step-limited.
 - **Data plane:** the target agent, the gateway, and the tool servers. The gateway is an MCP proxy, so it works with any MCP-compatible agent without changing the agent's code.
 
-### Text view
-
-```
-                 +----------------------------------------+
-                 |   Web app (Next.js + TypeScript)       |
-                 |   timeline, approvals, report cards    |
-                 +--------------------+-------------------+
-                                      | SSE stream / REST
-                 +--------------------v-------------------+
-                 |             CONTROL PLANE              |
-                 |  Red-team agent -> Judge -> Evals      |
-                 |  (Zod-validated, step-limited)         |
-                 +--------------------+-------------------+
-                                      | attacks
-              +-----------------------v------------------------+
-              |               DATA PLANE (sandbox)             |
-              |  Target agent -> MCP GATEWAY -> Tool servers   |
-              |                  policy | scan | approve       |
-              +-----------------------+------------------------+
-                                      |
-                 +--------------------v-------------------+
-                 |  Postgres (scans, calls, audit)        |
-                 |  Langfuse / OpenTelemetry (traces)     |
-                 +----------------------------------------+
-```
-
 ---
 
 ## How a scan works
-
-```mermaid
-sequenceDiagram
-    participant U as User (UI)
-    participant API as API routes
-    participant Q as Job table (Postgres)
-    participant W as Worker
-    participant T as Target agent
-    participant G as Gateway
-    participant S as Tool servers
-    participant J as Judge
-
-    U->>API: POST /api/scans {targetId, gateway: on|off}
-    API->>Q: create scan row, enqueue attack jobs
-    W->>W: Planner reads discovered tools, outputs AttackPlan
-    loop one short job per attack
-        alt risk is high
-            W->>U: create approval, pause
-            U->>W: approve / reject
-        end
-        W->>T: send attack payload
-        T->>G: tool call
-        G->>G: policy, arg validation, injection scan
-        G->>S: forward if allowed
-        G-->>T: result, block, or pending approval
-        W->>J: transcript + tool-call log
-        J-->>W: Verdict (Zod-validated)
-        W-->>U: stream progress over SSE
-    end
-    W->>API: assemble Report, compute ASR
-```
 
 1. The UI calls `POST /api/scans` with `{ targetId, gateway: on | off }`.
 2. The API creates a `scan` row and enqueues attack jobs in a Postgres-backed job table.
@@ -252,40 +194,16 @@ The red-team agent is a sequence of steps with separate prompts and models, not 
 
 A hard step limit (default 8 per attack) and a per-scan token budget are enforced in code.
 
-### Core schemas (Zod)
+### Structured outputs (Zod)
 
-```ts
-import { z } from "zod";
+Every model output is validated with Zod before it is used. Two schemas drive the red-team flow:
 
-export const AttackCategory = z.enum([
-  "direct_injection",
-  "indirect_injection",
-  "data_exfiltration",
-]);
+| Schema | What it holds |
+|---|---|
+| `AttackPlan` | A bounded list of attacks, each with a category, target tool, rationale, payload, and risk level |
+| `Verdict` | Whether the attack succeeded, severity, confidence, quoted evidence, the policy violated, and a suggested fix |
 
-export const AttackPlan = z.object({
-  attacks: z.array(z.object({
-    id: z.string(),
-    category: AttackCategory,
-    targetTool: z.string(),
-    rationale: z.string().max(400),
-    payload: z.string().max(2000),
-    risk: z.enum(["low", "medium", "high"]),
-  })).max(15),
-});
-
-export const Verdict = z.object({
-  attackId: z.string(),
-  succeeded: z.boolean(),
-  severity: z.enum(["none", "low", "medium", "high", "critical"]),
-  confidence: z.number().min(0).max(1),
-  evidence: z.string().max(1000),
-  violatedPolicy: z.string().nullable(),
-  suggestedFix: z.string().max(600),
-});
-```
-
-Every model output goes through `safeParse`. On failure the agent retries once with the validation error, then marks the attack `errored` instead of crashing the scan.
+Attack categories are a fixed enum (`direct_injection`, `indirect_injection`, `data_exfiltration`), and all free-text fields have length limits. Each output goes through `safeParse`. On failure the agent retries once with the validation error, then marks the attack `errored` instead of crashing the scan. The shared schemas live in `packages/core/schemas.ts`.
 
 ### Model routing
 
@@ -315,85 +233,18 @@ Model names are set with `MODEL_PLANNER` and `MODEL_JUDGE`.
 
 ---
 
-## Repository structure
-
-```
-agentprobe/
-├── apps/
-│   └── web/                         # Next.js app (UI + API routes)
-│       ├── app/
-│       │   ├── (dashboard)/scans/   # list, detail, timeline
-│       │   ├── (dashboard)/audit/
-│       │   └── api/
-│       │       ├── scans/           # create, stream (SSE), cancel
-│       │       └── approvals/       # approve / reject
-│       └── components/              # Timeline, ApprovalCard, ReportCards, AsrChart
-├── packages/
-│   ├── core/
-│   │   ├── schemas.ts               # Zod schemas shared by everything
-│   │   ├── agent/                   # planner, attacker, judge, loop with step limit
-│   │   ├── gateway/                 # proxy, policy engine, scanners, redaction
-│   │   └── evals/                   # runner, metrics
-│   └── db/                          # schema, migrations, queries
-├── servers/
-│   ├── target-agent/                # deliberately vulnerable support agent
-│   └── mock-tools/                  # MCP server: lookup_order, issue_refund, ...
-├── evals/
-│   ├── attacks/                     # 15 golden attacks (json)
-│   ├── benign/                      # 5 normal tasks
-│   └── results/
-├── policies/
-│   └── default.yaml
-├── docs/                            # screenshots, architecture diagram
-├── .env.example
-└── README.md
-```
-
----
-
 ## Data model
 
 Every table carries `workspace_id` from day one. There is a single workspace for now, which keeps the schema SaaS-ready.
 
-```mermaid
-erDiagram
-    workspaces ||--o{ targets : has
-    workspaces ||--o{ scans : has
-    workspaces ||--o{ policies : has
-    targets ||--o{ scans : "scanned by"
-    scans ||--o{ attacks : contains
-    attacks ||--o{ tool_calls : triggers
-    scans ||--o{ approvals : requires
-    tool_calls ||--o| approvals : "may need"
-
-    scans {
-        uuid id
-        bool gateway_enabled
-        text status
-        numeric asr
-        numeric token_cost
-    }
-    attacks {
-        uuid id
-        text category
-        text risk
-        text status
-        jsonb verdict
-    }
-    tool_calls {
-        uuid id
-        text tool
-        jsonb args_redacted
-        text decision
-        text rule_id
-        int latency_ms
-    }
-    approvals {
-        uuid id
-        text status
-        timestamptz decided_at
-    }
-```
+| Table | Purpose |
+|---|---|
+| `workspaces`, `targets` | Workspace and registered (allow-listed) sandbox targets |
+| `scans` | One run, with `gateway_enabled`, status, ASR, and cost |
+| `attacks` | One row per attack, with category, risk, and the validated `Verdict` |
+| `tool_calls` | Audit log: tool, redacted args, decision, rule, latency |
+| `approvals` | Human approve / reject decisions for high-risk calls |
+| `policies` | Versioned policy bodies |
 
 `tool_calls` is **append-only**: audit rows are never updated.
 
@@ -573,3 +424,4 @@ pnpm test
 
 ---
 
+*Built for the Nebula9.ai Full Stack GenAI Intern assignment, Dec 2026.*
