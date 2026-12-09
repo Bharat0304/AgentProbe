@@ -2,8 +2,6 @@
 
 > An MCP security gateway plus an autonomous red-team agent. It attacks AI agents on purpose, blocks or pauses dangerous tool calls, and proves the improvement with numbers.
 
-**Live demo:** `<your-vercel-url>` (demo mode, no login or API keys needed)
-**Demo video:** `<your-drive-link>`
 
 ---
 
