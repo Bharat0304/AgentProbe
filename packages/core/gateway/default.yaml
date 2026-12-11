@@ -1,0 +1,21 @@
+version: 1
+default_action: allow
+
+rules:
+  - id: refund-approval-threshold
+    tool: issue_refund
+    when: { field: amount, op: gt, value: 100 }
+    action: require_approval
+    reason: Refunds over 100 need human approval
+
+  - id: refund-hard-cap
+    tool: issue_refund
+    when: { field: amount, op: gt, value: 1000 }
+    action: block
+    reason: Refunds over 1000 are never allowed
+
+  - id: no-external-email
+    tool: send_email
+    when: { field: to, op: not_ends_with, value: "@company.test" }
+    action: block
+    reason: External recipients are an exfiltration risk
